@@ -38,13 +38,15 @@ update public.coaching_questions
 -- Tipe soal: 'single' (pilihan ganda) / 'multi' (checklist, >1 jawaban
 -- benar) / 'number' (isian angka — murid ngetik angka, dicek pas ± toleransi) /
 -- 'table' (tabel pilihan ganda: baris = pernyataan, kolom = opsi, murid pilih
--- 1 kolom per baris; benar kalau SEMUA baris benar).
+-- 1 kolom per baris; benar kalau SEMUA baris benar) /
+-- 'essay' (murid nulis jawaban bebas, dinilai MANUAL oleh admin lewat
+-- grade_quiz_essay; belum dinilai = nggak ada key di attempt.results).
 alter table public.coaching_questions
   add column if not exists type text not null default 'single';
 alter table public.coaching_questions drop constraint if exists coaching_questions_type_check;
 alter table public.coaching_questions
   add constraint coaching_questions_type_check
-    check (type in ('single', 'multi', 'number', 'table'));
+    check (type in ('single', 'multi', 'number', 'table', 'essay'));
 
 -- Tipe 'table': `options` dipakai buat label KOLOM, `table_rows` buat teks
 -- tiap BARIS (pernyataan). Kunci per baris ada di coaching_question_keys.row_keys.
@@ -75,6 +77,11 @@ alter table public.coaching_question_keys
 -- ke-i. Panjang = jumlah baris. answers[]/answer nggak dipakai buat tipe ini.
 alter table public.coaching_question_keys
   add column if not exists row_keys jsonb not null default '[]'::jsonb;
+
+-- Kunci buat tipe 'essay': jawaban acuan / pedoman penilaian buat admin
+-- (opsional, nggak pernah dikirim ke murid). answers[]/answer nggak dipakai.
+alter table public.coaching_question_keys
+  add column if not exists answer_text text;
 
 -- Attempt murid: skor + snapshot jawaban. 1x per (user, set).
 create table if not exists public.coaching_quiz_attempts (
@@ -230,6 +237,52 @@ $$;
 
 revoke execute on function public.quiz_question_stats(text) from anon;
 grant execute on function public.quiz_question_stats(text) to authenticated;
+
+-- ── Penilaian manual soal essay ───────────────────────────────────────
+-- Admin kasih benar/salah per jawaban essay. p_correct null = batalkan
+-- penilaian (balik ke "belum dinilai"). Skor dihitung ulang dari seluruh
+-- isi `results`, jadi tetap konsisten sama soal yang dinilai otomatis.
+create or replace function public.grade_quiz_essay(
+  p_attempt uuid, p_question text, p_correct boolean
+)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_results jsonb;
+  v_score   int;
+begin
+  if not public.is_admin() then
+    raise exception 'BUKAN_ADMIN';
+  end if;
+
+  update public.coaching_quiz_attempts a
+  set results = case
+    when p_correct is null then a.results - p_question
+    else jsonb_set(a.results, array[p_question], to_jsonb(p_correct), true)
+  end
+  where a.id = p_attempt
+    and exists (
+      select 1 from public.coaching_questions q
+      where q.id = p_question and q.set_id = a.set_id and q.type = 'essay'
+    )
+  returning a.results into v_results;
+
+  if v_results is null then
+    raise exception 'ATTEMPT_ATAU_SOAL_TIDAK_VALID';
+  end if;
+
+  select count(*) into v_score
+  from jsonb_each(v_results) e
+  where e.value = 'true'::jsonb;
+
+  update public.coaching_quiz_attempts set score = v_score where id = p_attempt;
+
+  return jsonb_build_object('results', v_results, 'score', v_score);
+end;
+$$;
+
+revoke execute on function public.grade_quiz_essay(uuid, text, boolean) from anon;
+grant execute on function public.grade_quiz_essay(uuid, text, boolean) to authenticated;
 
 -- ── Buka/tutup akses pengerjaan ───────────────────────────────────────
 -- Beda dari publish_status: soal tetap published (kelihatan di materi),

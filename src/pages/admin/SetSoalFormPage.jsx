@@ -167,6 +167,7 @@ export default function SetSoalFormPage() {
         answerTol: q.answer_tol,
         tableRows: q.table_rows,
         rowKeys: q.row_keys,
+        answerText: q.answer_text,
       })
     );
 
@@ -416,7 +417,9 @@ export default function SetSoalFormPage() {
                         ? "Isian angka"
                         : selected.type === "table"
                           ? "Tabel"
-                          : "Pilihan ganda"}
+                          : selected.type === "essay"
+                            ? "Essay"
+                            : "Pilihan ganda"}
                   </span>
                 </p>
                 <button
@@ -435,7 +438,27 @@ export default function SetSoalFormPage() {
                   {selected.prompt || "(soal masih kosong)"}
                 </Markdown>
 
-                {selected.type === "number" ? (
+                {selected.type === "essay" ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="rounded-lg border border-dashed border-zinc-300 px-3 py-6 text-center text-xs text-zinc-400">
+                      Murid menulis jawaban di sini
+                    </div>
+                    {selected.answer_text ? (
+                      <div className="rounded-lg border border-teal-300 bg-teal-50 px-3 py-2 text-sm text-teal-800">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-teal-700">
+                          Jawaban acuan (hanya admin)
+                        </p>
+                        <p className="mt-1 whitespace-pre-wrap">
+                          {selected.answer_text}
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-zinc-400">
+                        Belum ada jawaban acuan. Dinilai manual di halaman hasil.
+                      </p>
+                    )}
+                  </div>
+                ) : selected.type === "number" ? (
                   <p className="rounded-lg border border-teal-300 bg-teal-50 px-3 py-2 text-sm text-teal-800">
                     Jawaban:{" "}
                     <span className="font-semibold">
@@ -538,6 +561,7 @@ export default function SetSoalFormPage() {
           const eMulti = editing.type === "multi";
           const eNum = editing.type === "number";
           const eTable = editing.type === "table";
+          const eEssay = editing.type === "essay";
           const eRows = editing.table_rows ?? [];
           const eRowKeys = editing.row_keys ?? [];
           const commit = (patch) => {
@@ -614,6 +638,7 @@ export default function SetSoalFormPage() {
                   ["multi", "Checklist"],
                   ["number", "Isian angka"],
                   ["table", "Tabel"],
+                  ["essay", "Essay"],
                 ].map(([val, label]) => (
                   <button
                     key={val}
@@ -650,6 +675,29 @@ export default function SetSoalFormPage() {
                 ))}
               </div>
             </div>
+
+            {eEssay && (
+              <label className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-zinc-400">
+                Jawaban acuan / pedoman penilaian
+                <span className="ml-1.5 font-normal normal-case tracking-normal text-zinc-400">
+                  opsional · hanya terlihat admin, murid tidak pernah melihatnya
+                </span>
+                <textarea
+                  value={editing.answer_text ?? ""}
+                  onChange={(e) =>
+                    patchQ(editing.id, { answer_text: e.target.value })
+                  }
+                  onBlur={() => saveQ(editing)}
+                  rows={4}
+                  placeholder="Poin yang harus ada di jawaban murid…"
+                  className={`mt-1.5 ${input} resize-y normal-case tracking-normal`}
+                />
+                <span className="mt-1 block font-normal normal-case tracking-normal text-zinc-400">
+                  Soal essay dinilai manual (benar/salah) di halaman hasil kuis.
+                  Sebelum dinilai, soal ini belum menambah skor murid.
+                </span>
+              </label>
+            )}
 
             {eNum && (
               <div className="flex flex-wrap items-end gap-3">
@@ -789,7 +837,7 @@ export default function SetSoalFormPage() {
               </div>
             )}
 
-            {!eNum && !eTable && (
+            {!eNum && !eTable && !eEssay && (
             <div className="flex flex-col gap-1.5">
               <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-zinc-400">
                 Opsi · klik kotak buat tandai kunci
@@ -866,7 +914,11 @@ export default function SetSoalFormPage() {
                 <Markdown className="mt-1.5 block text-sm text-zinc-900">
                   {editing.prompt || "(soal masih kosong)"}
                 </Markdown>
-                {eNum ? (
+                {eEssay ? (
+                  <div className="mt-2 rounded-lg border border-dashed border-zinc-300 px-3 py-5 text-center text-xs text-zinc-400">
+                    Murid menulis jawaban di sini
+                  </div>
+                ) : eNum ? (
                   <p className="mt-2 text-sm text-teal-700">
                     Jawaban:{" "}
                     <span className="font-semibold">
@@ -974,6 +1026,11 @@ const IMPORT_EXAMPLE = `[
     "tolerance": 0.01
   },
   {
+    "prompt": "Jelaskan mengapa $\\\\sqrt{2}$ irasional.",
+    "type": "essay",
+    "answer": "Pedoman: bukti kontradiksi, p/q paling sederhana."
+  },
+  {
     "prompt": "Tentukan benar/salah tiap pernyataan:",
     "type": "table",
     "columns": ["Benar", "Salah"],
@@ -998,7 +1055,9 @@ function ImportModal({ onClose, onImport }) {
           atau teks opsi persis — boleh <code>array</code> untuk checklist).
           Opsional <code>type</code>: <code>&quot;multi&quot;</code>. Untuk isian
           angka: <code>type: &quot;number&quot;</code>, <code>answer</code> angka,
-          opsional <code>tolerance</code>. Untuk tabel:{" "}
+          opsional <code>tolerance</code>. Untuk essay (dinilai manual):{" "}
+          <code>type: &quot;essay&quot;</code>, <code>answer</code> opsional
+          berupa jawaban acuan untuk admin. Untuk tabel:{" "}
           <code>type: &quot;table&quot;</code>, <code>columns</code> (min 2),{" "}
           <code>rows</code>, <code>answers</code> (kolom benar per baris). Soal
           ditambahkan di akhir.
