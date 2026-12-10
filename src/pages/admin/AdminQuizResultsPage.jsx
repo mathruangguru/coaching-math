@@ -24,6 +24,8 @@ import {
   setQuizAiReview,
   clearQuizAiReview,
   deleteAttempt,
+  gradeEssay,
+  essayCounts,
   toAnswerArray,
   sameAnswerSet,
 } from "../../lib/quiz";
@@ -65,8 +67,11 @@ const tableRowsRight = (q, chosen) => {
   const pick = Array.isArray(chosen) ? chosen : [];
   return rk.reduce((n, k, i) => n + (Number(pick[i]) === k ? 1 : 0), 0);
 };
-// Jawaban murid buat soal ini benar?
-const qCorrect = (q, chosen) => {
+// Essay dinilai manual: `graded` = attempt.results[q.id] (true/false/undefined).
+const isBlankText = (v) => v == null || String(v).trim() === "";
+// Jawaban murid buat soal ini benar? `graded` cuma dipakai buat essay.
+const qCorrect = (q, chosen, graded) => {
+  if (q.type === "essay") return graded === true;
   if (q.type === "number") {
     const v = parseNum(chosen);
     const key = q.answer_num == null ? NaN : Number(q.answer_num);
@@ -89,14 +94,15 @@ const qCorrect = (q, chosen) => {
 function answerLabel(q, chosen) {
   if (!q) return chosen == null ? null : String(chosen);
   const isNum = q.type === "number";
+  const isEssay = q.type === "essay";
   const isTable = q.type === "table";
-  const blank = isNum
-    ? chosen == null || String(chosen).trim() === ""
+  const blank = isNum || isEssay
+    ? isBlankText(chosen)
     : isTable
       ? !Array.isArray(chosen) || chosen.every((x) => x == null)
       : toAnswerArray(chosen).length === 0;
   if (blank) return null;
-  if (isNum) return String(chosen);
+  if (isNum || isEssay) return String(chosen);
   if (isTable)
     return tablePickLabel(chosen, q.table_rows?.length ?? rowKeysOf(q).length);
   return letters(chosen);
@@ -1006,12 +1012,142 @@ const th =
   "border border-zinc-100 px-2.5 py-1.5 text-xs font-semibold text-zinc-500";
 const td = "border border-zinc-100 px-2.5 py-1.5";
 
-function Cell({ q, chosen, active, onEnter }) {
+/**
+ * Modal penilaian manual satu jawaban essay: baca jawaban murid (+ jawaban
+ * acuan), lalu tandai benar / salah, atau batalkan penilaian.
+ */
+function EssayGradeModal({ attempt, q, userName, onGrade, onClose }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const answer = attempt.answers?.[q.id];
+  const current = attempt.results?.[q.id];
+  const c = essayCounts(typeof answer === "string" ? answer : "");
+
+  useEffect(() => {
+    const onKey = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const grade = async (value) => {
+    setBusy(true);
+    setErr("");
+    try {
+      await onGrade(value);
+    } catch (e) {
+      console.error("[admin] gagal menilai essay:", e);
+      setErr(
+        e?.message?.includes("grade_quiz_essay")
+          ? "Fungsi penilaian belum ada di database — jalankan supabase/quiz.sql dulu."
+          : (e?.message ?? "Gagal menyimpan penilaian.")
+      );
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-zinc-900/40 p-4 sm:p-8"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-xl rounded-2xl bg-white p-5 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-sm font-bold text-zinc-900">Nilai jawaban essay</p>
+            <p className="mt-0.5 truncate text-xs text-zinc-400">{userName}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-zinc-100"
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="mt-4 text-sm text-zinc-900">
+          <Suspense fallback={<Skeleton className="h-10 w-full rounded" />}>
+            <Markdown>{q.prompt}</Markdown>
+          </Suspense>
+        </div>
+
+        <p className="mt-4 text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+          Jawaban murid
+          {!isBlankText(answer) && (
+            <span className="ml-2 font-normal normal-case tracking-normal">
+              {c.words} kata · {c.chars} karakter
+            </span>
+          )}
+        </p>
+        <div className="mt-1 max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-zinc-200 bg-zinc-50/60 px-3 py-2 text-sm text-zinc-800">
+          {isBlankText(answer) ? "(tidak dijawab)" : answer}
+        </div>
+
+        {q.answer_text && (
+          <>
+            <p className="mt-4 text-[11px] font-semibold uppercase tracking-wide text-teal-700">
+              Jawaban acuan
+            </p>
+            <div className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-sm text-teal-900">
+              {q.answer_text}
+            </div>
+          </>
+        )}
+
+        {err && <p className="mt-3 text-xs font-medium text-rose-600">{err}</p>}
+
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => grade(true)}
+            className={`rounded-lg px-4 py-2 text-sm font-semibold transition-colors disabled:opacity-50 ${
+              current === true
+                ? "bg-teal-600 text-white"
+                : "border border-teal-300 text-teal-700 hover:bg-teal-50"
+            }`}
+          >
+            Benar
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => grade(false)}
+            className={`rounded-lg px-4 py-2 text-sm font-semibold transition-colors disabled:opacity-50 ${
+              current === false
+                ? "bg-rose-600 text-white"
+                : "border border-rose-300 text-rose-700 hover:bg-rose-50"
+            }`}
+          >
+            Salah
+          </button>
+          {current != null && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => grade(null)}
+              className="ml-auto text-xs font-medium text-zinc-400 underline hover:text-zinc-600 disabled:opacity-50"
+            >
+              Batalkan penilaian
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Cell({ q, chosen, graded, onGrade, active, onEnter }) {
   const isNum = q.type === "number";
+  const isEssay = q.type === "essay";
   const isTable = q.type === "table";
   const nRows = q.table_rows?.length ?? rowKeysOf(q).length;
-  const blank = isNum
-    ? chosen == null || String(chosen).trim() === ""
+  const blank = isNum || isEssay
+    ? isBlankText(chosen)
     : isTable
       ? !Array.isArray(chosen) || chosen.every((x) => x == null)
       : toAnswerArray(chosen).length === 0;
@@ -1024,6 +1160,39 @@ function Cell({ q, chosen, active, onEnter }) {
         }`}
       >
         –
+      </td>
+    );
+  }
+  if (isEssay) {
+    const state = graded === true ? "ok" : graded === false ? "no" : "wait";
+    const tone = {
+      ok: "bg-teal-50 text-teal-700",
+      no: "bg-rose-50 text-rose-700",
+      wait: "bg-amber-50 text-amber-700",
+    }[state];
+    return (
+      <td
+        onMouseEnter={onEnter}
+        className={`${td} text-center text-xs font-bold ${tone} ${
+          active ? "ring-1 ring-inset ring-brand-300" : ""
+        }`}
+      >
+        {onGrade ? (
+          <button
+            type="button"
+            onClick={onGrade}
+            title={
+              state === "wait"
+                ? "Belum dinilai — klik untuk membaca & menilai"
+                : "Klik untuk melihat / mengubah penilaian"
+            }
+            className="rounded px-1 underline decoration-dotted underline-offset-2"
+          >
+            {state === "ok" ? "✓ Essay" : state === "no" ? "✗ Essay" : "? Essay"}
+          </button>
+        ) : (
+          "Essay"
+        )}
       </td>
     );
   }
@@ -1060,7 +1229,10 @@ function ResultTable({
   usersById,
   onReset,
   resetBusyId,
+  onGraded,
 }) {
+  // { attempt, q, userName } | null — target modal penilaian essay.
+  const [gradeFor, setGradeFor] = useState(null);
   // { col, pos, maxH } — kolom yang lagi di-hover + posisi popup teks soal.
   const [hover, setHover] = useState(null);
   // { userId, setId, userName } | null — target modal riwayat progress.
@@ -1099,7 +1271,7 @@ function ResultTable({
   const graded = [...attempts, ...ongoing];
   const stats = questions.map((q) => {
     const correct = graded.filter((a) =>
-      qCorrect(q, a.answers?.[q.id])
+      qCorrect(q, a.answers?.[q.id], a.results?.[q.id])
     ).length;
     return graded.length ? Math.round((correct / graded.length) * 100) : 0;
   });
@@ -1158,11 +1330,13 @@ function ResultTable({
                     : "text-zinc-600"
                 }`}
               >
-                {q.type === "number"
-                  ? numKeyLabel(q)
-                  : q.type === "table"
-                    ? tableKeyLabel(q)
-                    : letters(keyOf(q))}
+                {q.type === "essay"
+                  ? "Essay"
+                  : q.type === "number"
+                    ? numKeyLabel(q)
+                    : q.type === "table"
+                      ? tableKeyLabel(q)
+                      : letters(keyOf(q))}
               </td>
             ))}
             {onReset && <td className={td} />}
@@ -1259,6 +1433,17 @@ function ResultTable({
                     key={i}
                     q={q}
                     chosen={a.answers?.[q.id]}
+                    graded={a.results?.[q.id]}
+                    onGrade={
+                      onGraded
+                        ? () =>
+                            setGradeFor({
+                              attempt: a,
+                              q,
+                              userName: u ? fullName(u) : a.user_id,
+                            })
+                        : undefined
+                    }
                     active={hover?.col === i}
                     onEnter={enterCol(i)}
                   />
@@ -1409,6 +1594,24 @@ function ResultTable({
           onClose={() => setReviewFor(null)}
         />
       )}
+
+      {gradeFor && (
+        <EssayGradeModal
+          attempt={gradeFor.attempt}
+          q={gradeFor.q}
+          userName={gradeFor.userName}
+          onGrade={async (value) => {
+            const res = await gradeEssay(
+              gradeFor.attempt.id,
+              gradeFor.q.id,
+              value
+            );
+            onGraded?.(gradeFor.attempt.id, res);
+            setGradeFor(null);
+          }}
+          onClose={() => setGradeFor(null)}
+        />
+      )}
     </div>
   );
 }
@@ -1457,6 +1660,7 @@ function QuestionAnalytics({ questions, attempts }) {
     return questions
       .map((q, idx) => {
         const isNum = q.type === "number";
+        const isEssay = q.type === "essay";
         const isTable = q.type === "table";
         const keyArr = keyOf(q);
         const opts = (q.options ?? []).map(() => 0);
@@ -1465,8 +1669,19 @@ function QuestionAnalytics({ questions, attempts }) {
         const tRowRight = tRows.map(() => 0); // baris benar per baris (tabel)
         let correct = 0;
         let blank = 0;
+        let essayPending = 0; // essay terjawab tapi belum dinilai
         for (const a of attempts) {
           const raw = a.answers?.[q.id];
+          if (isEssay) {
+            if (isBlankText(raw)) {
+              blank += 1;
+              continue;
+            }
+            const g = a.results?.[q.id];
+            if (g === true) correct += 1;
+            else if (g == null) essayPending += 1;
+            continue;
+          }
           if (isNum) {
             const s = raw == null ? "" : String(raw).trim();
             if (s === "") {
@@ -1503,6 +1718,8 @@ function QuestionAnalytics({ questions, attempts }) {
           id: q.id,
           num: idx + 1,
           isNum,
+          isEssay,
+          essayPending,
           isTable,
           prompt: (q.prompt ?? "").trim(),
           options: q.options ?? [],
@@ -1572,7 +1789,20 @@ function QuestionAnalytics({ questions, attempts }) {
                   {r.blank > 0 && ` · ${r.blank} kosong`}
                 </span>
               </div>
-              {r.isTable ? (
+              {r.isEssay ? (
+                <p className="text-[11px] text-zinc-500">
+                  Essay dinilai manual.
+                  {r.essayPending > 0 ? (
+                    <span className="ml-1 font-semibold text-amber-600">
+                      {r.essayPending} jawaban belum dinilai
+                    </span>
+                  ) : (
+                    <span className="ml-1 text-zinc-400">
+                      Semua jawaban sudah dinilai.
+                    </span>
+                  )}
+                </p>
+              ) : r.isTable ? (
                 <div className="flex flex-col gap-1.5">
                   <p className="text-[11px] text-zinc-400">
                     % benar per baris (dari yang menjawab)
@@ -1709,6 +1939,7 @@ function SetDetail({
   onBack,
   onReset,
   resetBusyId,
+  onGraded,
 }) {
   const [tab, setTab] = useState("matrix"); // matrix | butir
   const hasQ = (detail?.questions?.length ?? 0) > 0;
@@ -1765,6 +1996,7 @@ function SetDetail({
               showStudent
               onReset={onReset}
               resetBusyId={resetBusyId}
+              onGraded={onGraded}
             />
           ) : (
             <PlainRows attempts={rows} usersById={usersById} showStudent />
@@ -1782,6 +2014,15 @@ export default function AdminQuizResultsPage() {
   const [selUser, setSelUser] = useState(null); // uid | null
   const [resetBusyId, setResetBusyId] = useState(null);
   const [data, setData] = useState({ status: "loading" });
+
+  // Setelah admin menilai essay: pakai results & skor terbaru dari server.
+  const handleGraded = (attemptId, { results, score }) =>
+    setData((d) => ({
+      ...d,
+      attempts: d.attempts.map((a) =>
+        a.id === attemptId ? { ...a, results, score } : a
+      ),
+    }));
 
   const handleReset = async (attempt) => {
     const u = data.users?.find((x) => x.id === attempt.user_id);
@@ -2090,6 +2331,7 @@ export default function AdminQuizResultsPage() {
                   onBack={() => setSelSet(null)}
                   onReset={handleReset}
                   resetBusyId={resetBusyId}
+                  onGraded={handleGraded}
                 />
               );
             })()}
@@ -2175,6 +2417,7 @@ export default function AdminQuizResultsPage() {
                           usersById={model.usersById}
                           onReset={handleReset}
                           resetBusyId={resetBusyId}
+                          onGraded={handleGraded}
                         />
                       ) : (
                         <PlainRows

@@ -72,7 +72,7 @@ export async function getQuestionSetAdmin(id) {
   if (ids.length) {
     const { data: keys, error } = await supabase
       .from("coaching_question_keys")
-      .select("question_id, answer, answers, answer_num, answer_tol, row_keys")
+      .select("question_id, answer, answers, answer_num, answer_tol, row_keys, answer_text")
       .in("question_id", ids);
     if (error) throw error;
     const m = new Map(keys.map((k) => [k.question_id, k]));
@@ -85,6 +85,7 @@ export async function getQuestionSetAdmin(id) {
       q.answer_num = k?.answer_num ?? null;
       q.answer_tol = k?.answer_tol ?? 0;
       q.row_keys = Array.isArray(k?.row_keys) ? k.row_keys : [];
+      q.answer_text = k?.answer_text ?? "";
     }
   }
   return set;
@@ -152,6 +153,12 @@ export function toNum(v) {
   return Number.isFinite(n) ? n : null;
 }
 
+// Jawaban acuan essay -> string trim, "" jadi null.
+function normAnswerText(v) {
+  const t = typeof v === "string" ? v.trim() : "";
+  return t || null;
+}
+
 // Normalisasi kunci per baris (tipe 'table') -> array int non-negatif.
 function normRowKeys(v) {
   return Array.isArray(v) ? v.map((n) => Math.max(0, Math.trunc(Number(n)) || 0)) : [];
@@ -168,6 +175,7 @@ export async function createQuestion(
     answerTol,
     tableRows,
     rowKeys,
+    answerText,
     position,
   }
 ) {
@@ -181,13 +189,14 @@ export async function createQuestion(
       : { answer_num: null, answer_tol: 0 };
   const rows = type === "table" && Array.isArray(tableRows) ? tableRows : [];
   const rKeys = type === "table" ? normRowKeys(rowKeys) : [];
+  const aText = type === "essay" ? normAnswerText(answerText) : null;
   const { error } = await supabase
     .from("coaching_questions")
     .insert({ id, set_id: setId, code, type, prompt, options, table_rows: rows, position });
   if (error) throw error;
   const { error: keyErr } = await supabase
     .from("coaching_question_keys")
-    .insert({ question_id: id, answers: ans, answer: ans[0], ...numKey, row_keys: rKeys });
+    .insert({ question_id: id, answers: ans, answer: ans[0], ...numKey, row_keys: rKeys, answer_text: aText });
   if (keyErr) throw keyErr;
   return {
     id,
@@ -201,6 +210,7 @@ export async function createQuestion(
     answer_num: numKey.answer_num,
     answer_tol: numKey.answer_tol,
     row_keys: rKeys,
+    answer_text: aText ?? "",
   };
 }
 
@@ -224,6 +234,8 @@ function toOptionIndex(v, options) {
  *   -- isian angka:
  *   type: "number", answer: <angka>, tolerance?: <angka> (default 0)
  *   -- tabel pilihan ganda:
+ *   -- essay (dinilai manual admin): type: "essay", answer?: string
+ *   (jawaban acuan / pedoman, opsional)
  *   type: "table", columns: string[] (>= 2), rows: string[] (>= 1),
  *   answers: (index/huruf/label kolom)[] sepanjang rows
  * Balikin { items: normalized[], errors: string[] }.
@@ -255,6 +267,12 @@ export function parseQuestionsJson(text) {
       if (prompt && answerNum != null) {
         items.push({ prompt, type: "number", answerNum, answerTol });
       }
+      return;
+    }
+
+    if (q?.type === "essay") {
+      const answerText = normAnswerText(q?.answer);
+      if (prompt) items.push({ prompt, type: "essay", answerText });
       return;
     }
 
@@ -345,6 +363,11 @@ export function questionsToJson(questions) {
         if (q.answer_tol) out.tolerance = q.answer_tol;
         return out;
       }
+      if (q.type === "essay") {
+        const out = { prompt: q.prompt, type: "essay" };
+        if (q.answer_text) out.answer = q.answer_text;
+        return out;
+      }
       if (q.type === "table") {
         const cols = q.options ?? [];
         return {
@@ -376,6 +399,7 @@ export async function bulkCreateQuestions(setId, items, startPosition = 0) {
   const meta = items.map((it, i) => {
     const isNum = it.type === "number";
     const isTable = it.type === "table";
+    const isEssay = it.type === "essay";
     const answers = toAnswerArray(it.answers ?? it.answer).length
       ? toAnswerArray(it.answers ?? it.answer)
       : [0];
@@ -383,13 +407,14 @@ export async function bulkCreateQuestions(setId, items, startPosition = 0) {
       id: crypto.randomUUID(),
       code: randomCode(),
       type: it.type ?? (answers.length > 1 ? "multi" : "single"),
-      answers: isNum || isTable ? [0] : answers,
+      answers: isNum || isTable || isEssay ? [0] : answers,
       answer_num: isNum ? toNum(it.answerNum ?? it.answer) : null,
       answer_tol: isNum ? Math.abs(toNum(it.answerTol ?? it.tolerance) ?? 0) : 0,
       table_rows: isTable && Array.isArray(it.tableRows) ? it.tableRows : [],
       row_keys: isTable ? normRowKeys(it.rowKeys) : [],
+      answer_text: isEssay ? normAnswerText(it.answerText ?? it.answer) : null,
       prompt: it.prompt,
-      options: isNum ? [] : it.options,
+      options: isNum || isEssay ? [] : it.options,
       position: startPosition + i,
     };
   });
@@ -416,6 +441,7 @@ export async function bulkCreateQuestions(setId, items, startPosition = 0) {
       answer_num: m.answer_num,
       answer_tol: m.answer_tol,
       row_keys: m.row_keys,
+      answer_text: m.answer_text,
     }))
   );
   if (keyErr) throw keyErr;
@@ -432,6 +458,7 @@ export async function bulkCreateQuestions(setId, items, startPosition = 0) {
     answer_num: m.answer_num,
     answer_tol: m.answer_tol,
     row_keys: m.row_keys,
+    answer_text: m.answer_text ?? "",
   }));
 }
 
@@ -469,6 +496,7 @@ export async function duplicateQuestionSet(setId) {
           answerTol: q.answer_tol,
           tableRows: q.table_rows,
           rowKeys: q.row_keys,
+          answerText: q.answer_text,
         }))
       );
     }
@@ -481,7 +509,7 @@ export async function duplicateQuestionSet(setId) {
 
 export async function updateQuestion(
   id,
-  { prompt, options, type, answers, answerNum, answerTol, tableRows, rowKeys }
+  { prompt, options, type, answers, answerNum, answerTol, tableRows, rowKeys, answerText }
 ) {
   ensure();
   const t = type ?? "single";
@@ -492,6 +520,7 @@ export async function updateQuestion(
       : { answer_num: null, answer_tol: 0 };
   const rows = t === "table" && Array.isArray(tableRows) ? tableRows : [];
   const rKeys = t === "table" ? normRowKeys(rowKeys) : [];
+  const aText = t === "essay" ? normAnswerText(answerText) : null;
   const { error } = await supabase
     .from("coaching_questions")
     .update({ prompt, options, type: t, table_rows: rows })
@@ -499,7 +528,7 @@ export async function updateQuestion(
   if (error) throw error;
   const { error: keyErr } = await supabase
     .from("coaching_question_keys")
-    .upsert({ question_id: id, answers: ans, answer: ans[0], ...numKey, row_keys: rKeys });
+    .upsert({ question_id: id, answers: ans, answer: ans[0], ...numKey, row_keys: rKeys, answer_text: aText });
   if (keyErr) throw keyErr;
 }
 
@@ -699,6 +728,34 @@ export async function submitQuiz(lessonId, setId, answers, durationMs) {
 }
 
 /**
+ * Admin menilai satu jawaban essay. correct: true / false, atau null buat
+ * membatalkan (balik ke "belum dinilai"). Skor dihitung ulang di server.
+ * Balikin { results, score }.
+ */
+export async function gradeEssay(attemptId, questionId, correct) {
+  ensure();
+  const { data, error } = await supabase.rpc("grade_quiz_essay", {
+    p_attempt: attemptId,
+    p_question: questionId,
+    p_correct: correct,
+  });
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Hitung kata & karakter (tanpa spasi di ujung) buat penanda essay.
+ */
+export function essayCounts(text) {
+  const t = typeof text === "string" ? text : "";
+  const trimmed = t.trim();
+  return {
+    words: trimmed ? trimmed.split(/\s+/).length : 0,
+    chars: t.length,
+  };
+}
+
+/**
  * Attempt user yang login buat set ini (1x per set). null kalau belum.
  * Bentuk: { score, total, answers, results, created_at }
  * Filter user_id eksplisit — admin/super_admin bypass RLS "select own",
@@ -732,7 +789,7 @@ export async function getAllAttempts() {
   const { data, error } = await supabase
     .from("coaching_quiz_attempts")
     .select(
-      "id, user_id, lesson_id, set_id, answers, score, total, duration_sec, created_at"
+      "id, user_id, lesson_id, set_id, answers, results, score, total, duration_sec, created_at"
     )
     .order("created_at", { ascending: false });
   if (error) throw error;

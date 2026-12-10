@@ -8,6 +8,7 @@ import {
   submitQuiz,
   openQuizProgress,
   getQuizProgress,
+  essayCounts,
   saveQuizDraft,
   logQuizTabAway,
   logQuizNav,
@@ -98,6 +99,7 @@ export default function QuizPage({ review = false }) {
             score: attempt.score,
             total: attempt.total,
             duration_sec: attempt.duration_sec ?? null,
+            results: attempt.results ?? {},
           });
           if (attempt.answers && typeof attempt.answers === "object") {
             setAnswers(attempt.answers);
@@ -500,7 +502,32 @@ export default function QuizPage({ review = false }) {
             <div className="mt-1.5 text-sm font-medium text-zinc-900">
               <Markdown>{q.prompt}</Markdown>
             </div>
-            {q.type === "number" ? (
+            {q.type === "essay" ? (
+              peek ? (
+                <div className="mt-3 rounded-lg border border-dashed border-zinc-300 px-3 py-2 text-sm text-zinc-400">
+                  Essay
+                </div>
+              ) : (
+                <div className="mt-3 flex flex-col gap-2">
+                  <div className="whitespace-pre-wrap break-words rounded-lg border border-zinc-200 px-3 py-2 text-sm text-zinc-700">
+                    {typeof chosen === "string" && chosen.trim() !== ""
+                      ? chosen
+                      : "—"}
+                  </div>
+                  <p className="text-xs font-semibold">
+                    {result?.results?.[q.id] === true ? (
+                      <span className="text-teal-700">Dinilai: benar</span>
+                    ) : result?.results?.[q.id] === false ? (
+                      <span className="text-rose-600">Dinilai: salah</span>
+                    ) : (
+                      <span className="text-zinc-400">
+                        Menunggu penilaian dari pengajar
+                      </span>
+                    )}
+                  </p>
+                </div>
+              )
+            ) : q.type === "number" ? (
               peek ? (
                 <div className="mt-3 rounded-lg border border-dashed border-zinc-300 px-3 py-2 text-sm text-zinc-400">
                   Isian angka
@@ -636,6 +663,9 @@ export default function QuizPage({ review = false }) {
     const p = result.total
       ? +((result.score / result.total) * 100).toFixed(2)
       : 0;
+    const pendingEssays = questions.filter(
+      (qq) => qq.type === "essay" && result.results?.[qq.id] == null
+    ).length;
     return (
       <div className="mx-auto flex max-w-2xl flex-col gap-5">
         {backLink}
@@ -653,6 +683,12 @@ export default function QuizPage({ review = false }) {
           {result.duration_sec != null && (
             <p className="mt-2 text-xs text-zinc-400">
               Waktu pengerjaan: {fmtDur(result.duration_sec)}
+            </p>
+          )}
+          {pendingEssays > 0 && (
+            <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-700">
+              {pendingEssays} soal essay menunggu penilaian pengajar. Skor akan
+              bertambah setelah dinilai.
             </p>
           )}
           <Link
@@ -888,7 +924,25 @@ export default function QuizPage({ review = false }) {
                 Bisa pilih lebih dari satu.
               </p>
             )}
-            {q.type === "number" ? (
+            {q.type === "essay" ? (
+              <div className="mt-3">
+                <textarea
+                  value={typeof answers[q.id] === "string" ? answers[q.id] : ""}
+                  onChange={(e) =>
+                    setAnswers((a) => ({ ...a, [q.id]: e.target.value }))
+                  }
+                  rows={8}
+                  placeholder="Tulis jawabanmu di sini…"
+                  className="w-full resize-y rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 outline-none transition-colors focus:border-brand-500"
+                />
+                <p className="mt-1 text-[11px] text-zinc-400">
+                  {(() => {
+                    const c = essayCounts(answers[q.id]);
+                    return `${c.words} kata · ${c.chars} karakter`;
+                  })()}
+                </p>
+              </div>
+            ) : q.type === "number" ? (
               <div className="mt-3">
                 <input
                   type="text"

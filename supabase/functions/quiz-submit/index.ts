@@ -10,7 +10,8 @@
 // durationMs di body cuma fallback — durasi utama dihitung server dari
 // coaching_quiz_progress.started_at, lalu baris progress-nya dihapus.
 //
-// Body: { lessonId, setId, answers: { [questionId]: chosenIndex }, durationMs? }
+// Body: { lessonId, setId, answers: { [questionId]: chosenIndex | teks essay }, durationMs? }
+// Soal essay nggak dinilai di sini: key-nya nggak ada di `results` sampai admin menilai.
 // Return: { score, total, results: { [questionId]: boolean }, duration_sec, alreadyDone? }
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -172,6 +173,11 @@ Deno.serve(async (req) => {
   for (const qid of ids) {
     let ok: boolean;
     const t = typeMap.get(qid);
+    if (t === "essay") {
+      // Dinilai manual admin (grade_quiz_essay). Belum dinilai = nggak ada
+      // key di results, dan belum nambah skor.
+      continue;
+    }
     if (t === "number") {
       const key = numKeys.get(qid);
       const v = parseNum(answers[qid]);
